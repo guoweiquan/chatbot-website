@@ -29,6 +29,9 @@ export default function ChatbotPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [countdown, setCountdown] = useState(0)
   const [userEmail, setUserEmail] = useState<string | null>(null)
+  const [chatLimit, setChatLimit] = useState<number | null>(null)
+  const [chatCount, setChatCount] = useState<number>(0)
+  const [loggedIn, setLoggedIn] = useState<boolean>(false)
   const lastRequestTime = useRef<number>(0)
   const MIN_REQUEST_INTERVAL = 15000 // 增加到15秒最小间隔
 
@@ -41,11 +44,29 @@ export default function ChatbotPage() {
     })
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
       setUserEmail(session?.user?.email ?? null)
+      // 登录状态变化后刷新额度
+      refreshQuota()
     })
     return () => {
       authListener?.subscription?.unsubscribe?.()
     }
   }, [])
+
+  // 初次加载获取额度
+  useEffect(() => {
+    refreshQuota()
+  }, [])
+
+  const refreshQuota = async () => {
+    try {
+      const res = await fetch("/api/user-status", { cache: "no-store" })
+      if (!res.ok) return
+      const data = await res.json()
+      setChatLimit(data.limit ?? null)
+      setChatCount(data.count ?? 0)
+      setLoggedIn(!!data.loggedIn)
+    } catch {}
+  }
 
   // Google 登录
   const handleGoogleLogin = async () => {
@@ -80,6 +101,18 @@ export default function ChatbotPage() {
 
   const handleSendMessage = async () => {
     if (!inputText.trim() || isLoading || countdown > 0) return
+
+    // 如果已知额度且已用尽，则直接提示
+    if (chatLimit !== null && chatCount >= chatLimit) {
+      const errorMessage: Message = {
+        id: messages.length + 1,
+        text: loggedIn ? "今日对话次数已用尽（登录用户）。" : "今日对话次数已用尽（访客）。",
+        isBot: true,
+        timestamp: new Date(),
+      }
+      setMessages((prev) => [...prev, errorMessage])
+      return
+    }
 
     const now = Date.now()
     const timeSinceLastRequest = now - lastRequestTime.current
@@ -145,6 +178,8 @@ export default function ChatbotPage() {
       }
       setMessages((prev) => [...prev, botMessage])
       setCountdown(15)
+      // 成功后刷新额度
+      refreshQuota()
     } catch (error) {
       console.error("发送消息失败:", error)
 
@@ -156,6 +191,9 @@ export default function ChatbotPage() {
         } else if (error.message.includes("服务器繁忙")) {
           errorText = `${error.message}`
           setCountdown(15)
+        } else if (error.message.includes("今日对话次数已用尽")) {
+          // 来自后端 429 的信息
+          errorText = error.message
         } else if (error.message.includes("网络")) {
           errorText = "网络连接失败，请检查网络后重试。"
         }
@@ -168,6 +206,8 @@ export default function ChatbotPage() {
         timestamp: new Date(),
       }
       setMessages((prev) => [...prev, errorMessage])
+      // 失败也尝试刷新额度（例如 429）
+      refreshQuota()
     } finally {
       setIsLoading(false)
     }
@@ -180,7 +220,8 @@ export default function ChatbotPage() {
     }
   }
 
-  const isButtonDisabled = !inputText.trim() || isLoading || countdown > 0
+  const exhausted = chatLimit !== null && chatCount >= chatLimit
+  const isButtonDisabled = !inputText.trim() || isLoading || countdown > 0 || exhausted
 
   return (
     <div className="flex flex-col h-screen bg-background">
@@ -202,6 +243,16 @@ export default function ChatbotPage() {
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <div className="max-w-4xl mx-auto">
           <h1 className="text-2xl font-bold text-center mb-8 text-foreground">AI 聊天助手</h1>
+
+          <div className="mb-4 text-center text-sm text-muted-foreground">
+            {chatLimit !== null ? (
+              <span>
+                今日剩余对话次数：{Math.max(0, (chatLimit ?? 0) - chatCount)}/{chatLimit} {loggedIn ? "(登录用户)" : "(访客)"}
+              </span>
+            ) : (
+              <span>正在获取今日对话额度...</span>
+            )}
+          </div>
 
           {messages.map((message) => (
             <div key={message.id} className={`flex gap-3 ${message.isBot ? "justify-start" : "justify-end"}`}>
